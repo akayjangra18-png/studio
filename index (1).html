@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Video Studio</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:520px;padding:16px;background:#111318;color:#eef0f4;font:16px/1.45 system-ui,sans-serif}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 6px}
+section,article,details{background:#1b1e26;border-radius:14px;padding:14px;margin-top:14px}
+input,textarea{width:100%;background:#0e1015;color:#eef0f4;border:1px solid #333947;border-radius:10px;padding:10px;font:inherit;margin-top:6px}
+input[type=checkbox]{width:auto;margin-right:8px}
+textarea{min-height:120px;font-size:14px}
+label{display:block;margin-top:8px}
+button{width:100%;border:0;border-radius:10px;padding:13px;font:600 16px system-ui;background:#6c5ce7;color:#fff;margin-top:10px}
+button.alt{background:#2c313d}
+video{width:100%;max-width:300px;aspect-ratio:9/16;background:#000;border-radius:12px;display:block;margin:10px auto}
+#status{position:sticky;top:0;background:#2a2440;border-radius:10px;padding:10px;margin-top:10px;display:none;z-index:2}
+small{color:#a9afbd}
+</style>
+</head>
+<body>
+<h1>AI Video Studio</h1>
+<small>Nothing is posted until you tap Approve.</small>
+<div id="status" role="status"></div>
+
+<details id="setup">
+<summary>Connection settings</summary>
+<input id="owner" placeholder="GitHub username">
+<input id="repo" placeholder="Repository name" value="studio">
+<input id="token" type="password" placeholder="GitHub token" autocomplete="off">
+<button id="saveBtn">Save</button>
+</details>
+
+<section>
+<button id="create">✨ Create a new video now</button>
+<button id="demo" class="alt">Test run (no AI keys needed)</button>
+<button id="refresh" class="alt">↻ Refresh</button>
+</section>
+<div id="list"></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const get = k => { try{ return localStorage.getItem(k) || '' }catch(e){ return '' } };
+const set = (k,v) => { try{ localStorage.setItem(k,v) }catch(e){} };
+for (const k of ['owner','repo','token']) $(k).value = get('st_'+k) || $(k).value;
+if (!$('token').value) $('setup').open = true;
+
+function status(msg){ $('status').textContent = msg; $('status').style.display = msg ? 'block' : 'none' }
+
+async function gh(path, opts = {}){
+  const [owner, repo, token] = ['owner','repo','token'].map(k => $(k).value.trim());
+  if (!owner || !repo || !token) throw new Error('Fill in Connection settings first.');
+  const r = await fetch(`https://api.github.com/repos/${owner}/${repo}${path}`, {
+    ...opts, cache:'no-store',
+    headers:{Authorization:'Bearer '+token, Accept: opts.accept || 'application/vnd.github+json'}
+  });
+  if (!r.ok){ const e = new Error(`GitHub error ${r.status}. Check your settings and token permissions.`); e.code = r.status; throw e }
+  return r;
+}
+
+async function lastRun(){
+  const j = await (await gh('/actions/workflows/studio.yml/runs?per_page=1')).json();
+  return j.workflow_runs[0];
+}
+
+async function start(inputs, message){
+  try{
+    const run = await lastRun();
+    if (run && run.status !== 'completed') return status('A job is still running. Wait for it to finish, then tap Refresh.');
+    const info = await (await gh('')).json();
+    await gh('/actions/workflows/studio.yml/dispatches', {method:'POST',
+      body:JSON.stringify({ref:info.default_branch, inputs})});
+    status(message);
+  }catch(e){ status(e.message) }
+}
+
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e };
+
+async function refresh(){
+  try{
+    status('Loading...');
+    let files = [];
+    try{ files = await (await gh('/contents/queue')).json() }catch(e){ if (e.code !== 404) throw e; await gh('') }
+    const names = files.map(f => f.name).filter(n => /^\d{8}-\d{6}\.json$/.test(n)).sort().reverse().slice(0,10);
+    const items = await Promise.all(names.map(async n =>
+      (await gh('/contents/queue/'+n, {accept:'application/vnd.github.raw+json'})).json()));
+    $('list').replaceChildren(...items.map(card));
+    const run = await lastRun();
+    status(!run ? 'No jobs yet. Try a Test run.' :
+      run.status !== 'completed' ? 'A job is running. Tap Refresh in a few minutes.' :
+      run.conclusion === 'success' ? (items.length ? '' : 'No videos waiting.') :
+      'The last job failed. Open your repository, Actions tab, to read why.');
+  }catch(e){ status(e.message) }
+}
+
+function card(item){
+  const title = el('input', {value:item.title, maxLength:95});
+  const caption = el('textarea', {value:item.caption});
+  const holder = el('div');
+  const load = el('button', {className:'alt', textContent:'▶ Load preview'});
+  load.onclick = async () => {
+    try{
+      load.textContent = 'Downloading...';
+      const data = await (await gh(`/contents/queue/${item.id}.mp4`, {accept:'application/vnd.github.raw+json'})).blob();
+      const file = new File([data], item.id+'.mp4', {type:'video/mp4'});
+      const url = URL.createObjectURL(file);
+      const share = el('button', {className:'alt', textContent:'Share / upload by hand'});
+      share.onclick = () => {
+        navigator.clipboard.writeText(title.value+'\n\n'+caption.value).catch(()=>{});
+        if (navigator.canShare && navigator.canShare({files:[file]})) navigator.share({files:[file]}).catch(()=>{});
+        else status('Sharing is not available here. Use Save to phone.');
+      };
+      holder.replaceChildren(el('video', {src:url, controls:true, playsInline:true}), share,
+        el('a', {href:url, download:file.name}, el('button', {className:'alt', textContent:'Save to phone'})));
+      load.remove();
+    }catch(e){ load.textContent = '▶ Load preview'; status(e.message) }
+  };
+
+  const boxes = [['instagram','Instagram Reels',true], ['facebook','Facebook Reels',true],
+    ['youtube','YouTube Shorts (stays private until Google audits your app)',false]].map(([id,label,on]) => {
+    const done = id in item.posted;
+    const box = el('input', {type:'checkbox', value:id, checked:on && !done, disabled:done});
+    return el('label', {}, box, done ? label+' — already posted ✓' : label);
+  });
+
+  const approve = el('button', {textContent:'✓ Approve and publish'});
+  approve.onclick = () => {
+    const platforms = boxes.map(l => l.querySelector('input')).filter(b => b.checked).map(b => b.value).join(',');
+    if (!holder.childElementCount) return status('Load and watch the preview before approving.');
+    if (!platforms) return status('Tick at least one platform.');
+    if (!confirm('Publish this video to: '+platforms+'?')) return;
+    start({action:'publish', video_id:item.id, platforms, title:title.value, caption:caption.value},
+      'Publishing started. Tap Refresh in a few minutes to see the result.');
+  };
+  const remove = el('button', {className:'alt', textContent:'✕ Delete'});
+  remove.onclick = () => confirm('Delete this video?') &&
+    start({action:'reject', video_id:item.id}, 'Deleting. Tap Refresh in a minute.');
+
+  return el('article', {}, el('h2', {textContent:item.title}), el('small', {textContent:item.script.join(' ')}),
+    load, holder, title, caption, ...boxes,
+    ...Object.entries(item.errors).map(([k,v]) => el('p', {textContent:`${k} failed: ${v}`})),
+    approve, remove);
+}
+
+$('saveBtn').onclick = () => { for (const k of ['owner','repo','token']) set('st_'+k, $(k).value.trim()); $('setup').open = false; refresh() };
+$('create').onclick = () => start({action:'create'}, 'Creating your video. This takes several minutes. Tap Refresh later.');
+$('demo').onclick = () => start({action:'create', demo:'true'}, 'Test run started. Tap Refresh in about 3 minutes.');
+$('refresh').onclick = refresh;
+if ($('token').value) refresh();
+</script>
+</body>
+</html>
