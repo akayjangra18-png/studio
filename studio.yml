@@ -1,0 +1,71 @@
+name: studio
+
+on:
+  schedule:
+    - cron: "30 3 * * *"   # 09:00 in India every day (GitHub uses UTC)
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [create, publish, reject]
+        default: create
+      demo:
+        type: boolean
+        default: false
+      video_id:
+        type: string
+      platforms:
+        type: string
+      title:
+        type: string
+      caption:
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: studio
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - name: Install video tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core
+      - name: Run studio
+        run: python3 studio.py "$ACTION"
+        env:
+          ACTION: ${{ inputs.action || 'create' }}
+          DEMO: ${{ inputs.demo }}
+          VIDEO_ID: ${{ inputs.video_id }}
+          PLATFORMS: ${{ inputs.platforms }}
+          TITLE: ${{ inputs.title }}
+          CAPTION: ${{ inputs.caption }}
+          NICHE: ${{ vars.NICHE }}
+          LANGUAGE: ${{ vars.LANGUAGE }}
+          VOICE: ${{ vars.VOICE }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          META_PAGE_TOKEN: ${{ secrets.META_PAGE_TOKEN }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+      - name: Save results
+        if: always()
+        run: |
+          [ -d queue ] || exit 0
+          git config user.name studio-bot
+          git config user.email studio-bot@users.noreply.github.com
+          git add -A queue
+          git diff --cached --quiet && exit 0
+          git commit -qm "studio update"
+          git pull -q --rebase
+          git push -q
